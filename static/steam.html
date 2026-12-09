@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en" class="stream notranslate">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="google" content="notranslate" />
+    <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widgets=overlays-content" />
+    <!-- shortcut: tailscale serves this page at /steam (and /steam/), so resolve every relative path from the site root -->
+    <base href="/">
+    <title>Steam</title>
+    <link rel="icon" href="resources/moonlight.svg" sizes="any" type="image/svg+xml">
+
+    <link rel="stylesheet" href="styles/standard.css" id="style">
+    <script type="module" src="styles/index.js"></script>
+
+    <script type="module">
+        // Same as stream.html, but picks the app itself and streams it right here instead of opening stream.html
+        import { getApi, apiGetHosts, apiGetHost, apiGetApps, apiHostCancel } from "/api.js";
+
+        // Name of the Sunshine app to stream, as shown in Sunshine's Applications page
+        const APP_TITLE = "Steam Big Picture";
+        const status = document.getElementById("status");
+        const steamUrl = location.pathname;
+
+        try {
+            const api = await getApi();
+            const hosts = (await apiGetHosts(api)).response.hosts;
+            const host = hosts.find(h => h.paired == "Paired") ?? hosts[0];
+            if (host == null) {
+                throw new Error("No Moonlight host is set up.");
+            }
+
+            const apps = await apiGetApps(api, { host_id: host.host_id });
+            const app = apps.find(a => a.title.toLowerCase() == APP_TITLE.toLowerCase());
+            if (app == null) {
+                throw new Error(`"${APP_TITLE}" isn't an app in Sunshine on ${host.name}. Add it in Sunshine's Applications page.`);
+            }
+
+            // Moonlight rejoins whatever app is already running instead of launching this one, so stop it first.
+            // Stopping Desktop loses nothing; stopping a game closes it, so ask before doing that.
+            const running = (await apiGetHost(api, { host_id: host.host_id })).current_game;
+            if (running != 0 && running != app.app_id) {
+                const runningTitle = apps.find(a => a.app_id == running)?.title ?? "Another app";
+                if (runningTitle != "Desktop" && !confirm(`${runningTitle} is running on ${host.name}. Close it and open ${APP_TITLE}?`)) {
+                    throw new Error(`${runningTitle} is still running, so ${APP_TITLE} wasn't started. Reload to try again.`);
+                }
+                status.textContent = `Stopping ${runningTitle}...`;
+                if (!(await apiHostCancel(api, { host_id: host.host_id })).success) {
+                    throw new Error(`Couldn't stop ${runningTitle} on ${host.name}.`);
+                }
+                for (let tries = 0; tries < 20 && (await apiGetHost(api, { host_id: host.host_id })).current_game != 0; tries++) {
+                    await new Promise(r => setTimeout(r, 500));
+                }
+            }
+
+            // stream.js reads hostId and appId from the url while it starts, then the plain /steam url goes back
+            const query = new URLSearchParams({ hostId: host.host_id, appId: app.app_id });
+            history.replaceState(null, "", `${steamUrl}?${query}`);
+            // the stream's Exit button closes the tab, which a typed-in url can't do, so go to the Apps list instead
+            window.close = () => location.replace("/");
+            status.remove();
+            await import("/stream.js");
+            const started = setInterval(() => {
+                if (window.app) {
+                    clearInterval(started);
+                    history.replaceState(null, "", steamUrl);
+                }
+            }, 200);
+        } catch (e) {
+            status.textContent = e.message;
+        }
+    </script>
+
+    <script>
+        try {
+            const raw = localStorage.getItem("mlSettings");
+            const parsed = raw ? JSON.parse(raw) : null;
+            const language = parsed && (parsed.language === "zh-CN" || parsed.language === "zh" || parsed.language === "zh_CN")
+                ? "zh-CN"
+                : "en";
+            document.documentElement.lang = language;
+            document.documentElement.translate = false;
+            document.documentElement.classList.add("notranslate");
+        } catch (_err) { }
+    </script>
+</head>
+
+<body class="stream">
+    <!-- Modal -->
+    <div id="modal-overlay" class="modal-background modal-disabled">
+        <!-- Modal Content -->
+        <div id="modal-parent" class="modal-content">
+        </div>
+    </div>
+
+    <!-- Sidebar -->
+    <div class="sidebar-overlay prevent-start-transition" id="sidebar-root">
+        <div class="sidebar-background prevent-start-transition">
+            <button id="sidebar-button" class="sidebar-button"><img src="resources/arrow_left.svg"
+                    class="sidebar-button-image prevent-start-transition" /></button>
+            <div id="sidebar-parent" class="sidebar-content">
+            </div>
+        </div>
+    </div>
+
+    <!-- Notification -->
+    <div id="notification-list">
+    </div>
+
+    <!-- A dummy element for capturing inputs -->
+    <div id="input" tabindex="0"></div>
+
+    <p id="status" style="padding: 16px; color: var(--text-primary);">Starting Steam Big Picture...</p>
+
+    <!-- Main App View -->
+    <div id="root">
+    </div>
+
+</body>
+
+</html>

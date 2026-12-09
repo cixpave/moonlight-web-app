@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en" class="notranslate">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="google" content="notranslate" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- shortcut: tailscale serves this page at /settings (and /settings/), so resolve every relative path from the site root -->
+    <base href="/">
+    <title>Stream Settings</title>
+    <link rel="icon" href="resources/moonlight.svg" sizes="any" type="image/svg+xml">
+
+    <link rel="stylesheet" href="styles/standard.css" id="style">
+    <script type="module" src="styles/index.js"></script>
+    <style>
+        /* styles/index.js moves the page style after this block, so rules here are scoped under ids to win */
+        :root {
+            /* standard.css and moonlight.css name the same colours differently */
+            --s-card: var(--bg-1, var(--bg-dark-2, #171717));
+            --s-line: var(--line, var(--border-color, #ffffff1f));
+            --s-text: var(--text-1, var(--text-primary, #f5f5f5));
+            --s-muted: var(--muted, var(--text-muted, #b2b2b2));
+            --s-focus: var(--focus, var(--focus-ring, #ffffff));
+        }
+        #page { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; font-size: 1rem; color: var(--s-text); }
+        #page h1 { font-size: 2rem; margin: 8px 0 4px; }
+        #page h2 { font-size: 1.15rem; font-weight: 600; margin: 0 0 4px; }
+        #back { color: var(--s-muted); text-decoration: none; font-size: 0.9rem; }
+        #back:hover, #back:focus-visible { color: var(--s-text); }
+        #status { color: var(--s-muted); margin: 0; min-height: 1.4em; }
+
+        #page .card {
+            background: color-mix(in srgb, var(--s-card) 85%, transparent);
+            border: 1px solid var(--s-line); border-radius: 14px; padding: 18px 20px; margin: 16px 0;
+        }
+        #page .about { color: var(--s-muted); font-size: 0.85rem; margin: 0 0 12px; }
+
+        #presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+        #presets button {
+            display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+            text-align: left; padding: 12px; margin: 0; border-radius: 10px; height: auto; font-size: 1rem; font-weight: bold;
+            border: 1px solid var(--s-line); background: none; color: var(--s-text);
+        }
+        #presets button[aria-pressed="true"] { border: 2px solid currentColor; padding: 11px; background: var(--accent-cyan); }
+        #presets small { display: block; color: var(--s-muted); margin-top: 4px; font-size: 0.8rem; font-weight: normal; }
+        #admin button { margin: 0; font-size: 0.95rem; padding: 10px 16px; }
+
+        /* one setting per row: name and hint on the left, its control on the right */
+        #settings .row {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+            padding: 12px 0; margin: 0; border-top: 1px solid var(--s-line);
+        }
+        #settings h2 + .row, #settings summary + .row { border-top: none; }
+        #settings .row > label { flex: 1 1 220px; margin: 0; font-weight: 500; }
+        #settings .row > label small { display: block; color: var(--s-muted); font-size: 0.8rem; font-weight: normal; margin-top: 2px; }
+        #settings .row > select, #settings .row > input[type=number] { flex: 0 0 200px; width: 200px; margin: 0; font-size: 0.95rem; }
+        #settings .row > input[type=range] { flex: 1 1 100%; width: auto; height: 24px; margin: 0; }
+        #settings .row > input[type=checkbox] { flex: none; margin: 0; }
+        #settings .row[hidden] { display: none; }
+
+        #settings details { margin-top: 8px; border-top: 1px solid var(--s-line); padding-top: 12px; }
+        #settings summary { cursor: pointer; color: var(--s-muted); font-weight: 600; padding: 4px 0; }
+        #settings summary:hover, #settings summary:focus-visible { color: var(--s-text); }
+
+        @media (max-width: 480px) {
+            #page .card { padding: 16px; }
+            #settings .row > select, #settings .row > input[type=number] { flex: 1 1 100%; width: 100%; }
+        }
+    </style>
+
+    <script type="module">
+        // The settings panel from moonlight.html's settings view, on a page of its own and grouped into cards.
+        // Like there, settings are kept in this browser's localStorage and used by the next stream started from this site.
+        import "/polyfill/index.js";
+        import { getApi, apiGetRole, apiGetUser, apiPatchRole } from "/api.js";
+        import { getLocalStreamSettings, globalDefaultSettings, setLocalStreamSettings, StreamSettingsComponent } from "/component/settings_menu.js";
+        import { adoptRoleDefaultLanguage, getCurrentLanguage, getTranslations } from "/i18n.js";
+        import { showMessage } from "/component/modal/index.js";
+        import { showNotification } from "/component/notification.js";
+        import { setStyle as setPageStyle } from "/styles/index.js";
+
+        const status = document.getElementById("status");
+        const api = await getApi();
+        const role = (await apiGetRole(api, { id: null })).role;
+        adoptRoleDefaultLanguage(role.default_settings);
+        const I = getTranslations(getCurrentLanguage());
+
+        // Presets only set these speed and quality settings; mouse, controller and everything else stay as they are.
+        // The PC's screen is 1080p, so streaming above that doesn't add detail.
+        const PRESETS = [
+            {
+                name: "Fast", about: "Lowest delay, lower quality. 720p, 6 Mbps, no frame buffering.",
+                settings: { videoSize: "720p", fps: 60, bitrate: 6000, videoCodec: "h264", videoFrameQueueSize: 1, canvasVsync: false, hdr: false },
+            },
+            {
+                name: "Balanced", about: "Sharp 1080p with little delay. 12 Mbps.",
+                settings: { videoSize: "1080p", fps: 60, bitrate: 12000, videoCodec: "h264", videoFrameQueueSize: 2, canvasVsync: false },
+            },
+            {
+                name: "Quality", about: "Best picture, a little more delay. 1080p, 40 Mbps, smoother frames.",
+                settings: { videoSize: "1080p", fps: 60, bitrate: 40000, videoCodec: "h264", videoFrameQueueSize: 3, canvasVsync: true },
+            },
+            {
+                name: "Data Saver", about: "For slow or limited internet. 720p, 30 fps, 2 Mbps.",
+                settings: { videoSize: "720p", fps: 30, bitrate: 2000, videoCodec: "h264", videoFrameQueueSize: 2, canvasVsync: false, hdr: false },
+            },
+        ];
+
+        // Cards for the panel's rows, by the id of each row's control. Rows not listed end up in "More".
+        const SECTIONS = [
+            {
+                title: "Video",
+                rows: ["bitrate", "fps", "videoSize", "videoSizeWidth", "videoSizeHeight", "videoCodec", "hdr"],
+                advanced: ["videoFrameQueueSize", "canvasRenderer", "canvasVsync", "forceVideoElementRenderer"],
+            },
+            { title: "Audio", rows: ["playAudioLocal", "audioSampleQueueSize"] },
+            { title: "Mouse & Touch", rows: ["mouseMode", "touchMode", "mouseScrollMode", "localCursorSensitivity"] },
+            { title: "Controller", rows: ["controllerInvertAB", "controllerInvertXY", "controllerSendIntervalOverride"] },
+            { title: "Connection & Fullscreen", rows: ["transport", "enterFullscreenOnStreamStart", "toggleFullscreenWithKeybind", "sidebarEdge"] },
+            { title: "Appearance", rows: ["language", "pageStyle", "useSelectElementPolyfill"] },
+        ];
+        const HINTS = {
+            bitrate: "Higher is sharper but needs faster internet.",
+            fps: "Frames per second. 60 is smooth, 30 uses less data.",
+            videoSize: "The PC's screen is 1080p.",
+            videoCodec: "H264 works on every device. H265 and AV1 look better at the same bitrate if this device can play them.",
+            videoFrameQueueSize: "Frames held back before showing. Lower is less delay, higher is smoother.",
+            audioSampleQueueSize: "Lower is less delay. Raise it if sound crackles.",
+            transport: "WebRTC is fastest. WebSocket gets through stricter networks. Auto tries WebRTC first.",
+            sidebarEdge: "Which edge of the screen the stream menu slides in from.",
+        };
+
+        function arrange(panel) {
+            const rowOf = id => panel.querySelector(`#${id}`)?.closest(".settings > div");
+            const controllerHeader = [...panel.querySelectorAll("h3")].find(h => h.innerText.startsWith(I.settings.controller));
+            const addRows = (parent, ids) => ids.map(rowOf).filter(Boolean).forEach(row => {
+                row.classList.add("row");
+                const hint = HINTS[row.querySelector("input:not([type=checkbox]), select, input")?.id];
+                if (hint) {
+                    const small = document.createElement("small");
+                    small.innerText = hint;
+                    row.querySelector("label")?.appendChild(small);
+                }
+                parent.appendChild(row);
+            });
+            const card = title => {
+                const section = document.createElement("section");
+                section.classList.add("card");
+                const heading = document.createElement("h2");
+                heading.innerText = title;
+                section.appendChild(heading);
+                return section;
+            };
+
+            const cards = SECTIONS.map(({ title, rows, advanced }) => {
+                // keep the panel's own controller heading, it says when controllers can't be used here
+                const section = card(title == "Controller" && controllerHeader ? controllerHeader.innerText : title);
+                addRows(section, rows);
+                if (advanced) {
+                    const details = document.createElement("details");
+                    const summary = document.createElement("summary");
+                    summary.innerText = "Advanced";
+                    details.appendChild(summary);
+                    addRows(details, advanced);
+                    section.appendChild(details);
+                }
+                return section;
+            });
+            const leftover = [...panel.children].filter(child => child.tagName == "DIV");
+            if (leftover.length > 0) {
+                const more = card("More");
+                leftover.forEach(row => { row.classList.add("row"); more.appendChild(row); });
+                cards.push(more);
+            }
+            panel.replaceChildren(...cards);
+        }
+
+        // Width and height only matter for a custom video size
+        function showCustomSize() {
+            const custom = settings.getStreamSettings().videoSize == "custom";
+            for (const id of ["videoSizeWidth", "videoSizeHeight"]) {
+                const row = document.getElementById(id)?.closest(".row");
+                if (row) {
+                    row.hidden = !custom;
+                }
+            }
+        }
+
+        const presetButtons = PRESETS.map(preset => {
+            const button = document.createElement("button");
+            button.innerText = preset.name;
+            const about = document.createElement("small");
+            about.innerText = preset.about;
+            button.appendChild(about);
+            button.addEventListener("click", () => {
+                showSettings({ ...settings.getStreamSettings(), ...preset.settings });
+                save(`${preset.name} preset saved`);
+            });
+            document.getElementById("presets").appendChild(button);
+            return button;
+        });
+        function markActivePreset() {
+            const current = settings.getStreamSettings();
+            PRESETS.forEach((preset, index) => {
+                const active = Object.entries(preset.settings).every(([key, value]) => current[key] === value);
+                presetButtons[index].setAttribute("aria-pressed", active);
+            });
+        }
+
+        function save(what) {
+            const previousLanguage = getLocalStreamSettings(globalDefaultSettings()).language;
+            const newSettings = settings.getStreamSettings();
+            setLocalStreamSettings(newSettings);
+            setPageStyle(newSettings.pageStyle);
+            if (previousLanguage !== newSettings.language) {
+                window.location.reload();
+            }
+            markActivePreset();
+            showCustomSize();
+            status.textContent = `✓ ${what} in this browser at ${new Date().toLocaleTimeString()}. Start or reload a stream to use it.`;
+        }
+
+        // The panel only reads its values when it's created, so a preset makes a new one
+        const settingsParent = document.getElementById("settings");
+        let settings = null;
+        function showSettings(values) {
+            settings?.unmount(settingsParent);
+            settings = new StreamSettingsComponent(role.permissions, values);
+            settings.addChangeListener(() => save("Saved"));
+            settings.mount(settingsParent);
+            arrange(settingsParent.querySelector(".settings"));
+            showCustomSize();
+        }
+        showSettings(getLocalStreamSettings(role.default_settings));
+        markActivePreset();
+
+        // Admins can also make these the defaults for browsers that haven't changed any settings yet
+        if ((await apiGetUser(api)).role == "Admin") {
+            const saveRoleDefaults = document.createElement("button");
+            saveRoleDefaults.innerText = I.settings.saveRoleDefaults;
+            saveRoleDefaults.classList.add("button-fit-content");
+            saveRoleDefaults.dataset.variant = "save-button";
+            saveRoleDefaults.addEventListener("click", async () => {
+                saveRoleDefaults.disabled = true;
+                try {
+                    await apiPatchRole(api, {
+                        id: role.id,
+                        name: null,
+                        ty: role.ty,
+                        default_settings: settings.getStreamSettings(),
+                        permissions: null,
+                    });
+                    await showMessage(I.settings.saveRoleDefaultsSuccess);
+                } catch {
+                    showNotification(I.settings.saveRoleDefaultsFailed);
+                } finally {
+                    saveRoleDefaults.disabled = false;
+                }
+            });
+            const admin = document.getElementById("admin");
+            admin.appendChild(saveRoleDefaults);
+            admin.hidden = false;
+        }
+    </script>
+</head>
+
+<body>
+    <!-- Modal (used by the Moonlight login prompt) -->
+    <div id="modal-overlay" class="modal-background modal-disabled">
+        <div id="modal-parent" class="modal-content">
+        </div>
+    </div>
+
+    <!-- Notification -->
+    <div id="notification-list">
+    </div>
+
+    <main id="page" class="root">
+        <a id="back" href="/">← Apps</a>
+        <h1>Stream Settings</h1>
+        <p id="status">Changes save automatically in this browser.</p>
+
+        <section class="card">
+            <h2>Presets</h2>
+            <p class="about">Sets resolution, frame rate, bitrate and buffering in one tap. Everything else stays as it is.</p>
+            <div id="presets"></div>
+        </section>
+
+        <div id="settings"></div>
+
+        <section class="card" id="admin" hidden>
+            <h2>Defaults for new devices</h2>
+            <p class="about">Makes these settings the starting point for any browser that hasn't changed its own settings yet.</p>
+        </section>
+    </main>
+</body>
+
+</html>

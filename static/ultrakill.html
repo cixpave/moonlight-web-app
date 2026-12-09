@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en" class="stream notranslate">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="google" content="notranslate" />
+    <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widgets=overlays-content" />
+    <!-- shortcut: tailscale serves this page at /ultrakill (through ultrakill-watchdog.js on 127.0.0.1:8642),
+         so resolve every relative path from the site root -->
+    <base href="/">
+    <title>ULTRAKILL</title>
+    <link rel="icon" href="resources/moonlight.svg" sizes="any" type="image/svg+xml">
+
+    <link rel="stylesheet" href="styles/standard.css" id="style">
+    <script type="module" src="styles/index.js"></script>
+
+    <style>
+        #idle-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 2147483647;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.55);
+            /* let input fall through to the stream so any key / mouse move counts as activity */
+            pointer-events: none;
+            font-family: system-ui, sans-serif;
+            color: #fff;
+            text-align: center;
+        }
+
+        #idle-overlay.visible {
+            display: flex;
+        }
+
+        #idle-overlay.closed {
+            pointer-events: auto;
+            background: rgba(0, 0, 0, 0.85);
+        }
+
+        #idle-box {
+            padding: 28px 40px;
+            border: 2px solid #d01c1c;
+            border-radius: 10px;
+            background: rgba(20, 0, 0, 0.85);
+            max-width: 90vw;
+        }
+
+        #idle-title {
+            font-size: 1.6rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            color: #ff3b3b;
+            margin: 0 0 10px;
+        }
+
+        #idle-count {
+            font-size: 3.5rem;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            margin: 6px 0;
+        }
+
+        #idle-text {
+            font-size: 1rem;
+            opacity: 0.9;
+            margin: 0;
+        }
+
+        #idle-restart {
+            display: none;
+            margin-top: 18px;
+            padding: 10px 22px;
+            font-size: 1rem;
+            font-weight: 700;
+            color: #fff;
+            background: #d01c1c;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+        }
+
+        #idle-overlay.closed #idle-restart {
+            display: inline-block;
+        }
+    </style>
+
+    <script type="module">
+        // Same as stream.html, but picks ULTRAKILL itself and streams it right here.
+        // Apollo runs the game fullscreen on its own virtual display (see the Ultrakill app in apps.json).
+        import { getApi, apiGetHosts, apiGetHost, apiGetApps, apiHostCancel } from "/api.js";
+
+        // Name of the Apollo app to stream, as shown in Apollo's Applications page
+        const APP_TITLE = "Ultrakill";
+        // Close the game after this long with no keyboard / mouse / touch / controller input
+        const IDLE_LIMIT_MS = 2 * 60 * 1000;
+        // Show the warning overlay for the last minute
+        const WARN_AT_MS = 60 * 1000;
+        // ultrakill-watchdog.js on the PC enforces the limit even if this tab is closed; tell it about input
+        const HEARTBEAT_URL = "/ultrakill/activity";
+        const HEARTBEAT_EVERY_MS = 5000;
+
+        const status = document.getElementById("status");
+        const pageUrl = location.pathname;
+
+        // ---------- inactivity tracking ----------
+        let lastInputAt = Date.now();
+        let closedForIdle = false;
+        let streaming = false;
+
+        const overlay = document.getElementById("idle-overlay");
+        const overlayTitle = document.getElementById("idle-title");
+        const overlayCount = document.getElementById("idle-count");
+        const overlayText = document.getElementById("idle-text");
+        document.getElementById("idle-restart").addEventListener("click", () => location.replace(pageUrl));
+
+        function sendHeartbeat() {
+            if (closedForIdle) {
+                return;
+            }
+            const body = JSON.stringify({ idleMs: Date.now() - lastInputAt });
+            fetch(HEARTBEAT_URL, { method: "POST", body, headers: { "Content-Type": "application/json" }, keepalive: true })
+                .catch(() => { });
+        }
+
+        function onActivity() {
+            if (closedForIdle) {
+                return;
+            }
+            const wasWarning = overlay.classList.contains("visible");
+            lastInputAt = Date.now();
+            if (wasWarning) {
+                overlay.classList.remove("visible");
+                // tell the PC right away so it doesn't act on a stale idle time
+                sendHeartbeat();
+            }
+        }
+
+        // capture phase so the stream's own handlers can't hide input from us
+        for (const type of ["keydown", "keyup", "mousedown", "mouseup", "mousemove", "wheel", "pointerdown", "pointermove", "touchstart", "touchmove"]) {
+            window.addEventListener(type, onActivity, { capture: true, passive: true });
+        }
+
+        // controllers don't fire events, so poll them
+        const padState = new Map();
+        setInterval(() => {
+            const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+            for (const pad of pads) {
+                if (!pad) {
+                    continue;
+                }
+                const pressed = pad.buttons.map(b => b.pressed || b.value > 0.5);
+                const axes = pad.axes.map(a => Math.abs(a) > 0.25 ? Math.round(a * 4) : 0);
+                const key = JSON.stringify([pressed, axes]);
+                const prev = padState.get(pad.index);
+                if (prev !== undefined && prev !== key) {
+                    onActivity();
+                }
+                // holding a stick or button counts as playing too
+                if (pressed.some(Boolean) || axes.some(a => a !== 0)) {
+                    onActivity();
+                }
+                padState.set(pad.index, key);
+            }
+        }, 250);
+
+        function showClosed(message) {
+            closedForIdle = true;
+            overlay.classList.add("visible", "closed");
+            overlayTitle.textContent = "ULTRAKILL CLOSED";
+            overlayCount.textContent = "";
+            overlayText.textContent = message;
+            if (document.fullscreenElement) {
+                document.exitFullscreen().catch(() => { });
+            }
+            if (document.pointerLockElement) {
+                document.exitPointerLock();
+            }
+        }
+
+        setInterval(() => {
+            if (!streaming || closedForIdle) {
+                return;
+            }
+            const idle = Date.now() - lastInputAt;
+            const left = IDLE_LIMIT_MS - idle;
+            if (left <= 0) {
+                showClosed("No input for 2 minutes, so the game and its virtual display were shut down.");
+                return;
+            }
+            if (left <= WARN_AT_MS) {
+                const secs = Math.ceil(left / 1000);
+                overlayTitle.textContent = "ARE YOU STILL THERE?";
+                overlayCount.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+                overlayText.textContent = "No input detected. Press any key, move the mouse or touch a controller to keep playing.";
+                overlay.classList.add("visible");
+            }
+        }, 250);
+
+        // heartbeat from the moment the page loads, so a reload cancels the "tab closed" signal right away
+        sendHeartbeat();
+        setInterval(sendHeartbeat, HEARTBEAT_EVERY_MS);
+        // Closing the tab (or leaving the page) shuts the game down. The PC waits a few seconds first,
+        // so a reload, which sends a heartbeat again straight away, keeps the same session.
+        window.addEventListener("pagehide", () => {
+            if (closedForIdle) {
+                return;
+            }
+            const body = JSON.stringify({ idleMs: Date.now() - lastInputAt, closed: true });
+            if (!navigator.sendBeacon || !navigator.sendBeacon(HEARTBEAT_URL, body)) {
+                fetch(HEARTBEAT_URL, { method: "POST", body, keepalive: true }).catch(() => { });
+            }
+        });
+
+        // ---------- start or rejoin the stream ----------
+        try {
+            const api = await getApi();
+            const hosts = (await apiGetHosts(api)).response.hosts;
+            const host = hosts.find(h => h.paired == "Paired") ?? hosts[0];
+            if (host == null) {
+                throw new Error("No Moonlight host is set up.");
+            }
+
+            const apps = await apiGetApps(api, { host_id: host.host_id });
+            const app = apps.find(a => a.title.toLowerCase() == APP_TITLE.toLowerCase());
+            if (app == null) {
+                throw new Error(`"${APP_TITLE}" isn't an app in Apollo on ${host.name}. Add it in Apollo's Applications page.`);
+            }
+
+            // If ULTRAKILL is already running, connecting just rejoins that same session (Apollo resumes it).
+            // Anything else running has to stop first, or Moonlight would rejoin that instead.
+            const running = (await apiGetHost(api, { host_id: host.host_id })).current_game;
+            if (running == app.app_id) {
+                status.textContent = `Rejoining ${APP_TITLE}...`;
+            } else if (running != 0) {
+                const runningTitle = apps.find(a => a.app_id == running)?.title ?? "Another app";
+                if (runningTitle != "Desktop" && !confirm(`${runningTitle} is running on ${host.name}. Close it and open ${APP_TITLE}?`)) {
+                    throw new Error(`${runningTitle} is still running, so ${APP_TITLE} wasn't started. Reload to try again.`);
+                }
+                status.textContent = `Stopping ${runningTitle}...`;
+                if (!(await apiHostCancel(api, { host_id: host.host_id })).success) {
+                    throw new Error(`Couldn't stop ${runningTitle} on ${host.name}.`);
+                }
+                for (let tries = 0; tries < 20 && (await apiGetHost(api, { host_id: host.host_id })).current_game != 0; tries++) {
+                    await new Promise(r => setTimeout(r, 500));
+                }
+            }
+
+            // stream.js reads hostId and appId from the url while it starts, then the plain /ultrakill url goes back
+            const query = new URLSearchParams({ hostId: host.host_id, appId: app.app_id });
+            history.replaceState(null, "", `${pageUrl}?${query}`);
+            // the stream's Exit button closes the tab, which a typed-in url can't do, so go to the Apps list instead
+            window.close = () => location.replace("/");
+            status.remove();
+            lastInputAt = Date.now();
+            await import("/stream.js");
+            const started = setInterval(() => {
+                if (window.app) {
+                    clearInterval(started);
+                    history.replaceState(null, "", pageUrl);
+                    // browser fullscreen follows the user's own Moonlight Web setting, like /stream
+                    lastInputAt = Date.now();
+                    streaming = true;
+                    sendHeartbeat();
+                }
+            }, 200);
+        } catch (e) {
+            status.textContent = e.message;
+        }
+    </script>
+
+    <script>
+        try {
+            const raw = localStorage.getItem("mlSettings");
+            const parsed = raw ? JSON.parse(raw) : null;
+            const language = parsed && (parsed.language === "zh-CN" || parsed.language === "zh" || parsed.language === "zh_CN")
+                ? "zh-CN"
+                : "en";
+            document.documentElement.lang = language;
+            document.documentElement.translate = false;
+            document.documentElement.classList.add("notranslate");
+        } catch (_err) { }
+    </script>
+</head>
+
+<body class="stream">
+    <!-- Modal -->
+    <div id="modal-overlay" class="modal-background modal-disabled">
+        <!-- Modal Content -->
+        <div id="modal-parent" class="modal-content">
+        </div>
+    </div>
+
+    <!-- Sidebar -->
+    <div class="sidebar-overlay prevent-start-transition" id="sidebar-root">
+        <div class="sidebar-background prevent-start-transition">
+            <button id="sidebar-button" class="sidebar-button"><img src="resources/arrow_left.svg"
+                    class="sidebar-button-image prevent-start-transition" /></button>
+            <div id="sidebar-parent" class="sidebar-content">
+            </div>
+        </div>
+    </div>
+
+    <!-- Notification -->
+    <div id="notification-list">
+    </div>
+
+    <!-- A dummy element for capturing inputs -->
+    <div id="input" tabindex="0"></div>
+
+    <p id="status" style="padding: 16px; color: var(--text-primary);">Starting ULTRAKILL...</p>
+
+    <!-- Inactivity warning (last minute of the 2 minute idle limit) -->
+    <div id="idle-overlay">
+        <div id="idle-box">
+            <p id="idle-title">ARE YOU STILL THERE?</p>
+            <p id="idle-count"></p>
+            <p id="idle-text"></p>
+            <button id="idle-restart">Start ULTRAKILL again</button>
+        </div>
+    </div>
+
+    <!-- Main App View -->
+    <div id="root">
+    </div>
+
+</body>
+
+</html>
